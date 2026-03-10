@@ -9,7 +9,6 @@ namespace ZooShopTests
     {
         private ZooManager _zoo;
 
-        // Контекст: Создается новый магазин перед каждым тестом
         [TestSetup]
         public void Setup()
         {
@@ -38,13 +37,12 @@ namespace ZooShopTests
 
             Assert.AreEqual(1, _zoo.GetStockCount());
             Assert.AreEqual(100m, _zoo.TotalCash, "Cash should increase by animal price");
-            Assert.IsNull(_zoo.FindAnimal("Barsik")); // Барсика больше нет
+            Assert.IsNull(_zoo.FindAnimal("Barsik"));
         }
 
         [TestMethod("Try to sell missing animal")]
         public void Test_SellAnimal_Exception()
         {
-            // Пытаемся продать Слона, которого нет -> ждем ошибку InvalidOperationException
             Assert.Throws<InvalidOperationException>(() => _zoo.SellAnimal("Elephant"));
         }
 
@@ -56,7 +54,6 @@ namespace ZooShopTests
             Assert.IsInstanceOfType(animal, typeof(Animal));
         }
 
-        // Параметризованный тест: добавление разных животных
         [TestCase("Parrot", "Bird", 50)]
         [TestCase("Hamster", "Rodent", 10)]
         public void Test_Add_Params(string name, string species, int price)

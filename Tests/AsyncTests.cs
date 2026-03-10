@@ -14,7 +14,6 @@ namespace ZooShopTests
             zoo.AddAnimal("Lion", "Wild", 5000);
             zoo.AddAnimal("Tiger", "Wild", 6000);
 
-            // Проверяем асинхронный метод
             string result = await zoo.FeedAnimalsAsync(100);
 
             Assert.StringContains(result, "Fed 2 animals");

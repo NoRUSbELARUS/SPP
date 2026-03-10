@@ -15,7 +15,6 @@ namespace TestRunnerApp
 
             var testAssembly = Assembly.GetExecutingAssembly();
 
-            // Ищем все классы с атрибутом [TestClass]
             var testClasses = testAssembly.GetTypes()
                 .Where(t => t.GetCustomAttribute<TestClassAttribute>() != null)
                 .ToList();
@@ -29,7 +28,6 @@ namespace TestRunnerApp
                 var classAttr = classType.GetCustomAttribute<TestClassAttribute>();
                 Console.WriteLine($"Running Class: {classType.Name} {(string.IsNullOrEmpty(classAttr.Description) ? "" : $"({classAttr.Description})")}");
 
-                // --- Shared Context Logic ---
                 object sharedContext = null;
                 bool usesSharedContext = false;
 
@@ -44,24 +42,18 @@ namespace TestRunnerApp
                     ((ISharedContext)sharedContext).Init();
                 }
 
-                // Получаем методы
                 var methods = classType.GetMethods();
                 var setupMethod = methods.FirstOrDefault(m => m.GetCustomAttribute<TestSetupAttribute>() != null);
                 var cleanupMethod = methods.FirstOrDefault(m => m.GetCustomAttribute<TestCleanupAttribute>() != null);
 
-                // === ИСПРАВЛЕНИЕ ЗДЕСЬ ===
-                // Используем GetCustomAttributes (множественное число) + Any() для TestCase,
-                // так как атрибутов TestCase может быть много на одном методе.
                 var testMethods = methods.Where(m =>
                     m.GetCustomAttribute<TestMethodAttribute>() != null ||
                     m.GetCustomAttributes<TestCaseAttribute>().Any()
                 ).ToList();
-                // ==========================
 
                 foreach (var method in testMethods)
                 {
                     var executions = new List<object[]>();
-                    // Здесь мы уже корректно получали список всех атрибутов
                     var testCases = method.GetCustomAttributes<TestCaseAttribute>().ToList();
 
                     if (testCases.Any())
@@ -91,11 +83,11 @@ namespace TestRunnerApp
 
                         try
                         {
-                            setupMethod?.Invoke(testInstance, null); // Setup
+                            setupMethod?.Invoke(testInstance, null);
 
-                            object result = method.Invoke(testInstance, argsData); // Run Test
+                            object result = method.Invoke(testInstance, argsData);
 
-                            if (result is Task task) await task; // Await async
+                            if (result is Task task) await task;
                         }
                         catch (TargetInvocationException ex)
                         {
