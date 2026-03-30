@@ -11,8 +11,8 @@ namespace TestRunnerApp
 {
     class Program
     {
-        // КОНФИГУРАЦИЯ : Максимальное количество параллельных тестов
-        private const int MaxDegreeOfParallelism = 4;
+        // конфигурация
+        private const int MaxDegreeOfParallelism = 6;
 
         // Объект-замок для синхронизации вывода в консоль
         private static readonly object _consoleLock = new object();
@@ -21,15 +21,14 @@ namespace TestRunnerApp
         {
             Console.WriteLine("=== MULTITHREADED TEST RUNNER (LR 2) ===\n");
 
-            // Запуск в один поток (Последовательно)
+            //Последовательно
             Console.WriteLine("--- RUNNING SEQUENTIALLY ---");
             long seqTime = await RunTestsAsync(runInParallel: false);
 
-            // Запуск в несколько потоков (Параллельно)
+            //Параллельно
             Console.WriteLine("\n--- RUNNING IN PARALLEL ---");
             long parTime = await RunTestsAsync(runInParallel: true);
 
-            // Сравнение эффективности
             Console.WriteLine("\n======================================");
             Console.WriteLine("        PERFORMANCE COMPARISON        ");
             Console.WriteLine("======================================");
@@ -47,14 +46,14 @@ namespace TestRunnerApp
             Console.ReadKey();
         }
 
-        // Главный метод выполнения тестов. Принимает флаг: распараллеливать или нет.
+        // Главный метод выполнения тестов
         static async Task<long> RunTestsAsync(bool runInParallel)
         {
             var testAssembly = Assembly.GetExecutingAssembly();
             var testClasses = testAssembly.GetTypes().Where(t => t.GetCustomAttribute<TestClassAttribute>() != null).ToList();
 
-            var stopwatch = Stopwatch.StartNew(); // Запускаем секундомер
-            var allTestTasks = new List<Task>();  // Список задач-тестов
+            var stopwatch = Stopwatch.StartNew();
+            var allTestTasks = new List<Task>();
 
             // Семафор: сколько потоков пускать одновременно (1 или MaxDegreeOfParallelism)
             var semaphore = new SemaphoreSlim(runInParallel ? MaxDegreeOfParallelism : 1);
@@ -78,10 +77,10 @@ namespace TestRunnerApp
 
                     foreach (var argsData in executions)
                     {
-                        // МАГИЯ МНОГОПОТОЧНОСТИ: Оборачиваем каждый тест в отдельную задачу
+                        // оборачиваем каждый тест в отдельную задачу
                         allTestTasks.Add(Task.Run(async () =>
                         {
-                            // 1. Ждем очереди в семафоре
+                            // ждем очереди в семафоре
                             await semaphore.WaitAsync();
 
                             int threadId = Environment.CurrentManagedThreadId;
@@ -93,27 +92,22 @@ namespace TestRunnerApp
 
                             try
                             {
-                                // Читаем атрибут тайм-аута
                                 var timeoutAttr = method.GetCustomAttribute<TestTimeoutAttribute>();
                                 int timeoutMs = timeoutAttr?.TimeoutMilliseconds ?? Timeout.Infinite;
 
-                                // 2. ЗАДАЧА ВЫПОЛНЕНИЯ ТЕСТА (Setup -> Act -> Cleanup)
                                 Task executionTask = Task.Run(async () =>
                                 {
                                     setupMethod?.Invoke(testInstance, null);
 
                                     object result = method.Invoke(testInstance, argsData);
-                                    if (result is Task t) await t; // Ждем async тесты
+                                    if (result is Task t) await t;
 
                                     try { cleanupMethod?.Invoke(testInstance, null); } catch { }
                                 });
 
-                                // 3. ЛОГИКА ТАЙМ-АУТА (Гонка задач)
                                 if (timeoutMs != Timeout.Infinite)
                                 {
-                                    Task timeoutTask = Task.Delay(timeoutMs); // Задача-таймер
-
-                                    // Ждем ту задачу, которая завершится первой
+                                    Task timeoutTask = Task.Delay(timeoutMs);
                                     Task firstCompleted = await Task.WhenAny(executionTask, timeoutTask);
 
                                     if (firstCompleted == timeoutTask)
@@ -124,7 +118,6 @@ namespace TestRunnerApp
                                 }
                                 else
                                 {
-                                    // Если тайм-аута нет, просто ждем завершения теста
                                     await executionTask;
                                 }
                             }
@@ -136,9 +129,9 @@ namespace TestRunnerApp
                             }
                             finally
                             {
-                                semaphore.Release(); // Освобождаем место для следующего теста
+                                semaphore.Release();
 
-                                // 4. СИНХРОНИЗАЦИЯ ВЫВОДА
+                                // синхронизация вывода
                                 lock (_consoleLock)
                                 {
                                     string testName = method.Name + (argsData != null ? $"[{string.Join(",", argsData)}]" : "");
