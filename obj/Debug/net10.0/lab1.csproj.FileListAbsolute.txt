@@ -12,3 +12,4 @@ D:\Labs\spp\lab1\lab1\lab1\obj\Debug\net10.0\refint\lab1.dll
 D:\Labs\spp\lab1\lab1\lab1\obj\Debug\net10.0\lab1.pdb
 D:\Labs\spp\lab1\lab1\lab1\obj\Debug\net10.0\lab1.genruntimeconfig.cache
 D:\Labs\spp\lab1\lab1\lab1\obj\Debug\net10.0\ref\lab1.dll
+D:\Labs\spp\lab1\lab1\lab1\obj\Debug\net10.0\lab1.sourcelink.json

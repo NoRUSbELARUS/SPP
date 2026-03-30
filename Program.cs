@@ -1,7 +1,9 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using MySimpleTestFramework;
 
@@ -9,128 +11,174 @@ namespace TestRunnerApp
 {
     class Program
     {
+        // КОНФИГУРАЦИЯ : Максимальное количество параллельных тестов
+        private const int MaxDegreeOfParallelism = 4;
+
+        // Объект-замок для синхронизации вывода в консоль
+        private static readonly object _consoleLock = new object();
+
         static async Task Main(string[] args)
         {
-            Console.WriteLine("=== Zoo Shop Test Runner ===\n");
+            Console.WriteLine("=== MULTITHREADED TEST RUNNER (LR 2) ===\n");
 
+            // Запуск в один поток (Последовательно)
+            Console.WriteLine("--- RUNNING SEQUENTIALLY ---");
+            long seqTime = await RunTestsAsync(runInParallel: false);
+
+            // Запуск в несколько потоков (Параллельно)
+            Console.WriteLine("\n--- RUNNING IN PARALLEL ---");
+            long parTime = await RunTestsAsync(runInParallel: true);
+
+            // Сравнение эффективности
+            Console.WriteLine("\n======================================");
+            Console.WriteLine("        PERFORMANCE COMPARISON        ");
+            Console.WriteLine("======================================");
+            Console.WriteLine($"Sequential Time: {seqTime} ms");
+            Console.WriteLine($"Parallel Time:   {parTime} ms");
+
+            if (parTime < seqTime)
+            {
+                Console.ForegroundColor = ConsoleColor.Green;
+                Console.WriteLine($"\nSUCCESS: Parallel execution was faster by {seqTime - parTime} ms!");
+            }
+            Console.ResetColor();
+
+            Console.WriteLine("\nPress any key to exit...");
+            Console.ReadKey();
+        }
+
+        // Главный метод выполнения тестов. Принимает флаг: распараллеливать или нет.
+        static async Task<long> RunTestsAsync(bool runInParallel)
+        {
             var testAssembly = Assembly.GetExecutingAssembly();
+            var testClasses = testAssembly.GetTypes().Where(t => t.GetCustomAttribute<TestClassAttribute>() != null).ToList();
 
-            var testClasses = testAssembly.GetTypes()
-                .Where(t => t.GetCustomAttribute<TestClassAttribute>() != null)
-                .ToList();
+            var stopwatch = Stopwatch.StartNew(); // Запускаем секундомер
+            var allTestTasks = new List<Task>();  // Список задач-тестов
 
-            int totalTests = 0;
-            int passedTests = 0;
-            int failedTests = 0;
+            // Семафор: сколько потоков пускать одновременно (1 или MaxDegreeOfParallelism)
+            var semaphore = new SemaphoreSlim(runInParallel ? MaxDegreeOfParallelism : 1);
+
+            int totalPassed = 0, totalFailed = 0, totalTimedOut = 0;
 
             foreach (var classType in testClasses)
             {
-                var classAttr = classType.GetCustomAttribute<TestClassAttribute>();
-                Console.WriteLine($"Running Class: {classType.Name} {(string.IsNullOrEmpty(classAttr.Description) ? "" : $"({classAttr.Description})")}");
-
-                object sharedContext = null;
-                bool usesSharedContext = false;
-
-                var interfaceType = classType.GetInterfaces()
-                    .FirstOrDefault(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IUseSharedContext<>));
-
-                if (interfaceType != null)
-                {
-                    usesSharedContext = true;
-                    var contextType = interfaceType.GetGenericArguments()[0];
-                    sharedContext = Activator.CreateInstance(contextType);
-                    ((ISharedContext)sharedContext).Init();
-                }
-
                 var methods = classType.GetMethods();
                 var setupMethod = methods.FirstOrDefault(m => m.GetCustomAttribute<TestSetupAttribute>() != null);
                 var cleanupMethod = methods.FirstOrDefault(m => m.GetCustomAttribute<TestCleanupAttribute>() != null);
 
-                var testMethods = methods.Where(m =>
-                    m.GetCustomAttribute<TestMethodAttribute>() != null ||
-                    m.GetCustomAttributes<TestCaseAttribute>().Any()
-                ).ToList();
+                var testMethods = methods.Where(m => m.GetCustomAttribute<TestMethodAttribute>() != null || m.GetCustomAttributes<TestCaseAttribute>().Any()).ToList();
 
                 foreach (var method in testMethods)
                 {
                     var executions = new List<object[]>();
                     var testCases = method.GetCustomAttributes<TestCaseAttribute>().ToList();
-
-                    if (testCases.Any())
-                    {
-                        foreach (var tc in testCases) executions.Add(tc.Arguments);
-                    }
-                    else
-                    {
-                        executions.Add(null);
-                    }
+                    if (testCases.Any()) foreach (var tc in testCases) executions.Add(tc.Arguments);
+                    else executions.Add(null);
 
                     foreach (var argsData in executions)
                     {
-                        totalTests++;
-                        Console.Write($"  * Method: {method.Name} ");
-                        if (argsData != null) Console.Write($"[{string.Join(", ", argsData)}] ");
-
-                        object testInstance = Activator.CreateInstance(classType);
-
-                        if (usesSharedContext)
+                        // МАГИЯ МНОГОПОТОЧНОСТИ: Оборачиваем каждый тест в отдельную задачу
+                        allTestTasks.Add(Task.Run(async () =>
                         {
-                            method.DeclaringType.GetMethod("SetContext").Invoke(testInstance, new[] { sharedContext });
-                        }
+                            // 1. Ждем очереди в семафоре
+                            await semaphore.WaitAsync();
 
-                        bool testPassed = true;
-                        string errorMessage = "";
+                            int threadId = Environment.CurrentManagedThreadId;
+                            bool isPassed = true;
+                            bool isTimedOut = false;
+                            string errorMsg = "";
 
-                        try
-                        {
-                            setupMethod?.Invoke(testInstance, null);
+                            object testInstance = Activator.CreateInstance(classType);
 
-                            object result = method.Invoke(testInstance, argsData);
+                            try
+                            {
+                                // Читаем атрибут тайм-аута
+                                var timeoutAttr = method.GetCustomAttribute<TestTimeoutAttribute>();
+                                int timeoutMs = timeoutAttr?.TimeoutMilliseconds ?? Timeout.Infinite;
 
-                            if (result is Task task) await task;
-                        }
-                        catch (TargetInvocationException ex)
-                        {
-                            testPassed = false;
-                            errorMessage = ex.InnerException?.Message ?? ex.Message;
-                        }
-                        catch (Exception ex)
-                        {
-                            testPassed = false;
-                            errorMessage = ex.Message;
-                        }
-                        finally
-                        {
-                            try { cleanupMethod?.Invoke(testInstance, null); } catch { } // Cleanup
-                        }
+                                // 2. ЗАДАЧА ВЫПОЛНЕНИЯ ТЕСТА (Setup -> Act -> Cleanup)
+                                Task executionTask = Task.Run(async () =>
+                                {
+                                    setupMethod?.Invoke(testInstance, null);
 
-                        if (testPassed)
-                        {
-                            passedTests++;
-                            Console.ForegroundColor = ConsoleColor.Green;
-                            Console.WriteLine("-> PASSED");
-                        }
-                        else
-                        {
-                            failedTests++;
-                            Console.ForegroundColor = ConsoleColor.Red;
-                            Console.WriteLine($"-> FAILED: {errorMessage}");
-                        }
-                        Console.ResetColor();
+                                    object result = method.Invoke(testInstance, argsData);
+                                    if (result is Task t) await t; // Ждем async тесты
+
+                                    try { cleanupMethod?.Invoke(testInstance, null); } catch { }
+                                });
+
+                                // 3. ЛОГИКА ТАЙМ-АУТА (Гонка задач)
+                                if (timeoutMs != Timeout.Infinite)
+                                {
+                                    Task timeoutTask = Task.Delay(timeoutMs); // Задача-таймер
+
+                                    // Ждем ту задачу, которая завершится первой
+                                    Task firstCompleted = await Task.WhenAny(executionTask, timeoutTask);
+
+                                    if (firstCompleted == timeoutTask)
+                                    {
+                                        isTimedOut = true;
+                                        throw new TimeoutException($"Exceeded {timeoutMs}ms limit.");
+                                    }
+                                }
+                                else
+                                {
+                                    // Если тайм-аута нет, просто ждем завершения теста
+                                    await executionTask;
+                                }
+                            }
+                            catch (Exception ex)
+                            {
+                                isPassed = false;
+                                Exception realEx = ex.InnerException?.InnerException ?? ex.InnerException ?? ex;
+                                errorMsg = realEx.Message;
+                            }
+                            finally
+                            {
+                                semaphore.Release(); // Освобождаем место для следующего теста
+
+                                // 4. СИНХРОНИЗАЦИЯ ВЫВОДА
+                                lock (_consoleLock)
+                                {
+                                    string testName = method.Name + (argsData != null ? $"[{string.Join(",", argsData)}]" : "");
+                                    Console.Write($"[Thread {threadId:D2}] {testName,-35} -> ");
+
+                                    if (isTimedOut)
+                                    {
+                                        totalTimedOut++;
+                                        Console.ForegroundColor = ConsoleColor.Yellow;
+                                        Console.WriteLine("TIMEOUT: " + errorMsg);
+                                    }
+                                    else if (isPassed)
+                                    {
+                                        totalPassed++;
+                                        Console.ForegroundColor = ConsoleColor.Green;
+                                        Console.WriteLine("PASSED");
+                                    }
+                                    else
+                                    {
+                                        totalFailed++;
+                                        Console.ForegroundColor = ConsoleColor.Red;
+                                        Console.WriteLine("FAILED: " + errorMsg);
+                                    }
+                                    Console.ResetColor();
+                                }
+                            }
+                        }));
                     }
                 }
-
-                if (usesSharedContext)
-                {
-                    ((ISharedContext)sharedContext).Cleanup();
-                }
-
-                Console.WriteLine();
             }
 
-            Console.WriteLine("============================");
-            Console.WriteLine($"Total: {totalTests}, Passed: {passedTests}, Failed: {failedTests}");
-            Console.ReadKey();
+            await Task.WhenAll(allTestTasks);
+            stopwatch.Stop();
+
+            lock (_consoleLock)
+            {
+                Console.WriteLine($"--- Result: {totalPassed} Passed, {totalFailed} Failed, {totalTimedOut} Timed Out. ---");
+            }
+
+            return stopwatch.ElapsedMilliseconds;
         }
     }
 }

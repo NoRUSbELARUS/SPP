@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace ZooShopApp
@@ -38,6 +39,16 @@ namespace ZooShopApp
 
             await Task.Delay(delayMs);
             return $"Fed {Inventory.Count} animals.";
+        }
+
+        public async Task WashAnimalAsync(string name)
+        {
+            await Task.Delay(1000);
+        }
+
+        public void CalculateDiet()
+        {
+            Thread.Sleep(2000);
         }
 
         public int GetStockCount() => Inventory.Count;

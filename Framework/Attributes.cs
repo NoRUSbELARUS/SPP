@@ -29,4 +29,11 @@ namespace MySimpleTestFramework
 
     [AttributeUsage(AttributeTargets.Method)]
     public class TestCleanupAttribute : Attribute { }
+
+    [AttributeUsage(AttributeTargets.Method)]
+    public class TestTimeoutAttribute : Attribute
+    {
+        public int TimeoutMilliseconds { get; }
+        public TestTimeoutAttribute(int ms) => TimeoutMilliseconds = ms;
+    }
 }
