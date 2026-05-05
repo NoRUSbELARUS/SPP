@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Linq.Expressions;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
@@ -12,141 +13,200 @@ namespace TestRunnerApp
     class Program
     {
         private static CustomThreadPool _pool;
-        private static readonly object _consoleLock = new object();
-        private static int _testsCompleted = 0;
+        private static int _completedCount = 0;
+        private static readonly object _logLock = new object();
 
         static void Main(string[] args)
         {
-            Console.WriteLine("=== CUSTOM THREAD POOL TEST RUNNER ===");
+            Console.WriteLine("=== TEST RUNNER LR 4 ===");
 
-            // Инициализация пула
-            _pool = new CustomThreadPool(minThreads: 2, maxThreads: 10, idleTimeoutMs: 3000);
+            // 1. Инициализация пула и подписка на события
+            _pool = new CustomThreadPool(2, 6, 4000);
+            _pool.OnThreadCreated += (s, e) => LogInfo(e.Message, ConsoleColor.Cyan);
+            _pool.OnThreadDestroyed += (s, e) => LogInfo(e.Message, ConsoleColor.DarkYellow);
 
-            var tests = DiscoverTests();
-            Console.WriteLine($"Найдено тестов: {tests.Count}");
+            // 2. Сбор всех тестов
+            var allTests = DiscoverTests();
+            Console.WriteLine($"Найдено тестов в сборке: {allTests.Count}");
 
-            // 1. Единичные подачи
-            Console.WriteLine("\n>>> Сценарий 1: Единичные подачи");
-            RunBatch(tests.Take(3).ToList());
-            Thread.Sleep(5000);
+            // 3. Демонстрация фильтрации через делегаты
+            Console.WriteLine("\nВыберите режим фильтрации:");
+            Console.WriteLine("1 - Запустить всё");
+            Console.WriteLine("2 - Только категория 'Integration'");
+            Console.WriteLine("3 - Только высокий приоритет (Priority 1)");
 
-            // 2. Пиковая нагрузка (не менее 50 запусков)
-            Console.WriteLine("\n>>> Сценарий 2: Пиковая нагрузка (50+ тестов)");
-            List<WorkItem> peakLoad = new List<WorkItem>();
-            for (int i = 0; i < 55; i++)
+            string input = Console.ReadLine();
+            Func<WorkItem, bool> filter = input switch
             {
-                // Берем случайный тест из найденных
-                peakLoad.Add(tests[i % tests.Count]);
-            }
-            RunBatch(peakLoad);
+                "2" => (wi) => wi.Category == "Integration",
+                "3" => (wi) => wi.Priority == 1,
+                _ => (wi) => true
+            };
 
-            // 3. Интервал бездействия и завершение
-            while (_testsCompleted < 58)
+            var testsToRun = allTests.Where(filter).ToList();
+            Console.WriteLine($"Отобрано для запуска: {testsToRun.Count} тестов.");
+
+            // 4. Демонстрация Expression Tree Assert (ручной вызов для примера)
+            RunExpressionDemo();
+
+            // 5. Запуск тестов
+            foreach (var test in testsToRun)
             {
-                Thread.Sleep(500);
+                _pool.QueueUserWorkItem(test);
             }
 
-            Console.WriteLine("\n>>> Все тесты завершены.");
-            Console.WriteLine($"Финальное кол-во потоков: {_pool.ActiveThreads}");
+            // Ожидание завершения
+            while (_completedCount < testsToRun.Count) Thread.Sleep(200);
+
+            Console.WriteLine("\nТестирование завершено.");
             _pool.Dispose();
-            Console.WriteLine("Нажмите любую клавишу для выхода...");
             Console.ReadKey();
         }
 
         static List<WorkItem> DiscoverTests()
         {
-            var workItems = new List<WorkItem>();
+            var foundItems = new List<WorkItem>();
             var testClasses = Assembly.GetExecutingAssembly().GetTypes()
                 .Where(t => t.GetCustomAttribute<TestClassAttribute>() != null);
 
             foreach (var type in testClasses)
             {
-                var methods = type.GetMethods()
-                    .Where(m => m.GetCustomAttribute<TestMethodAttribute>() != null ||
-                                m.GetCustomAttributes<TestCaseAttribute>().Any());
+                var classCat = type.GetCustomAttribute<CategoryAttribute>()?.Name ?? "General";
 
-                foreach (var method in methods)
+                foreach (var method in type.GetMethods())
                 {
-                    // Обработка TestCase или обычного метода
-                    var cases = method.GetCustomAttributes<TestCaseAttribute>().ToList();
-                    var executions = cases.Any() ? cases.Select(c => c.Arguments).ToList() : new List<object[]> { null };
+                    var testAttr = method.GetCustomAttribute<TestMethodAttribute>();
+                    var priority = method.GetCustomAttribute<PriorityAttribute>()?.Level ?? 5;
+                    var category = method.GetCustomAttribute<CategoryAttribute>()?.Name ?? classCat;
+                    var timeout = method.GetCustomAttribute<TestTimeoutAttribute>()?.TimeoutMilliseconds ?? -1;
 
-                    foreach (var args in executions)
+                    // Логика параметров
+                    List<object[]> dataRows = new List<object[]>();
+
+                    // Проверка на TestCase
+                    var testCases = method.GetCustomAttributes<TestCaseAttribute>();
+                    if (testCases.Any()) dataRows.AddRange(testCases.Select(c => c.Arguments));
+
+                    // Проверка на MemberData (Итератор yield return)
+                    var memberData = method.GetCustomAttribute<MemberDataAttribute>();
+                    if (memberData != null)
                     {
-                        var timeoutAttr = method.GetCustomAttribute<TestTimeoutAttribute>();
-                        int timeout = timeoutAttr?.TimeoutMilliseconds ?? -1;
-
-                        workItems.Add(new WorkItem(() =>
+                        var dataMethod = type.GetMethod(memberData.MethodName, BindingFlags.Static | BindingFlags.Public);
+                        if (dataMethod != null)
                         {
-                            ExecuteTest(type, method, args, timeout);
-                        }, method.Name, timeout));
+                            var iterator = (IEnumerable<object[]>)dataMethod.Invoke(null, null);
+                            dataRows.AddRange(iterator);
+                        }
+                    }
+
+                    // Если нет параметров - один запуск с null
+                    if (dataRows.Count == 0 && testAttr != null) dataRows.Add(null);
+
+                    foreach (var row in dataRows)
+                    {
+                        string displayName = row != null ? $"{method.Name}({string.Join(",", row)})" : method.Name;
+                        var wi = new WorkItem(() => ExecuteTest(type, method, row, timeout), displayName, timeout)
+                        {
+                            Category = category,
+                            Priority = priority
+                        };
+                        foundItems.Add(wi);
                     }
                 }
             }
-            return workItems;
+            return foundItems;
         }
 
-        static void RunBatch(List<WorkItem> items)
+        static void ExecuteTest(Type type, MethodInfo method, object[] args, int timeout)
         {
-            foreach (var item in items)
-            {
-                _pool.QueueUserWorkItem(item);
-            }
-        }
-
-        static void ExecuteTest(Type classType, MethodInfo method, object[] args, int timeout)
-        {
-            object instance = Activator.CreateInstance(classType);
-
-            // Поиск Setup/Cleanup
-            var setup = classType.GetMethods().FirstOrDefault(m => m.GetCustomAttribute<TestSetupAttribute>() != null);
-            var cleanup = classType.GetMethods().FirstOrDefault(m => m.GetCustomAttribute<TestCleanupAttribute>() != null);
+            object instance = Activator.CreateInstance(type);
+            var setup = type.GetMethods().FirstOrDefault(m => m.GetCustomAttribute<TestSetupAttribute>() != null);
+            var cleanup = type.GetMethods().FirstOrDefault(m => m.GetCustomAttribute<TestCleanupAttribute>() != null);
 
             try
             {
                 setup?.Invoke(instance, null);
-
-                // Реализация механизма замены зависших потоков:
-                // Мы запускаем тест с контролем времени. 
-                // Если тест висит долго (CalculateDiet), пул создаст новые потоки для других задач.
-
                 var task = Task.Run(() => {
-                    var result = method.Invoke(instance, args);
-                    if (result is Task t) t.Wait();
+                    var res = method.Invoke(instance, args);
+                    if (res is Task t) t.Wait();
                 });
 
-                if (timeout > 0)
-                {
-                    if (!task.Wait(timeout)) throw new TimeoutException($"Тест превысил {timeout}ms");
-                }
-                else
-                {
-                    task.Wait();
-                }
+                if (timeout > 0) { if (!task.Wait(timeout)) throw new Exception("Timeout!"); }
+                else task.Wait();
 
                 LogResult(method.Name, "PASSED", ConsoleColor.Green);
             }
             catch (Exception ex)
             {
-                var inner = ex.InnerException?.InnerException ?? ex.InnerException ?? ex;
-                LogResult(method.Name, $"FAILED: {inner.Message}", ConsoleColor.Red);
+                var msg = ex.InnerException?.InnerException?.Message ?? ex.InnerException?.Message ?? ex.Message;
+                LogResult(method.Name, $"FAILED: {msg}", ConsoleColor.Red);
             }
             finally
             {
-                try { cleanup?.Invoke(instance, null); } catch { }
-                Interlocked.Increment(ref _testsCompleted);
+                cleanup?.Invoke(instance, null);
+                Interlocked.Increment(ref _completedCount);
+            }
+        }
+
+        static void RunExpressionDemo()
+        {
+            Console.WriteLine("\n--- DEMO: Expression Tree Assert ---");
+            int actualStock = 10;
+            int expectedStock = 10;
+            try
+            {
+                // Демонстрация успешной проверки выражения
+                Assert.That(() => actualStock == expectedStock);
+            }
+            catch (Exception ex)
+            {
+                LogInfo(ex.Message, ConsoleColor.Magenta);
             }
         }
 
         static void LogResult(string name, string status, ConsoleColor color)
         {
-            lock (_consoleLock)
+            lock (_logLock)
             {
-                Console.Write($"[{DateTime.Now:HH:mm:ss}] [Thread {Thread.CurrentThread.ManagedThreadId:D2}] {name,-30} -> ");
+                Console.Write($"[{Thread.CurrentThread.ManagedThreadId:D2}] {name,-35} -> ");
                 Console.ForegroundColor = color;
                 Console.WriteLine(status);
                 Console.ResetColor();
             }
+        }
+
+        static void LogInfo(string msg, ConsoleColor color)
+        {
+            lock (_logLock)
+            {
+                Console.ForegroundColor = color;
+                Console.WriteLine($">>> {msg}");
+                Console.ResetColor();
+            }
+        }
+    }
+
+    // Расширение для Assert в ЛР 4
+    public static partial class Assert
+    {
+        public static void That(Expression<Func<bool>> expr)
+        {
+            if (!expr.Compile()())
+            {
+                string details = ParseExpression(expr.Body);
+                throw new TestFailedException($"Expression failed: {expr}\nDetailed breakdown: {details}");
+            }
+        }
+
+        private static string ParseExpression(Expression e)
+        {
+            if (e is BinaryExpression b)
+            {
+                var left = Expression.Lambda(b.Left).Compile().DynamicInvoke();
+                var right = Expression.Lambda(b.Right).Compile().DynamicInvoke();
+                return $"Left side: [{left}], Right side: [{right}], Operator: [{b.NodeType}]";
+            }
+            return e.ToString();
         }
     }
 }

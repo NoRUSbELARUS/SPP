@@ -1,11 +1,38 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Linq.Expressions;
 
 namespace MySimpleTestFramework
 {
+
     public static class Assert
     {
+        // Дополнительное задание: Дерево выражений
+        public static void That(Expression<Func<bool>> expression)
+        {
+            Func<bool> compiled = expression.Compile();
+            if (!compiled())
+            {
+                string detail = ParseExpression(expression.Body);
+                throw new TestFailedException($"Expression failed: {expression}\nDetailed breakdown: {detail}");
+            }
+        }
+        private static string ParseExpression(Expression expr)
+        {
+            if (expr is BinaryExpression binary)
+            {
+                var left = Expression.Lambda(binary.Left).Compile().DynamicInvoke();
+                var right = Expression.Lambda(binary.Right).Compile().DynamicInvoke();
+                return $"[{left}] {binary.NodeType} [{right}]";
+            }
+            if (expr is MemberExpression member)
+            {
+                var val = Expression.Lambda(member).Compile().DynamicInvoke();
+                return $"{member.Member.Name} = {val}";
+            }
+            return expr.ToString();
+        }
         public static void AreEqual(object expected, object actual, string msg = "")
         {
             if (!Equals(expected, actual))

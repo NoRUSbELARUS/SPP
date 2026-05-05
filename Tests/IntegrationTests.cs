@@ -18,7 +18,27 @@ namespace ZooShopTests
             IsSupplierAvailable = false;
         }
     }
+    [TestClass]
+    [Category("Integration")]
+    public class IteratorTests
+    {
+        // Тот самый итератор (yield return)
+        public static IEnumerable<object[]> GetTestData()
+        {
+            yield return new object[] { "Buddy", "Dog", 100m };
+            yield return new object[] { "Kitty", "Cat", 50m };
+            yield return new object[] { "Goldy", "Fish", 10m };
+        }
 
+        [TestMethod]
+        [MemberData(nameof(GetTestData))]
+        [Priority(1)] // Высокий приоритет
+        public void Test_With_Iterator(string name, string species, decimal price)
+        {
+            Assert.IsNotNull(name);
+            Assert.IsTrue(price > 0);
+        }
+    }
     [TestClass("Integration with Supplier")]
     public class IntegrationTests : IUseSharedContext<SupplierContext>
     {

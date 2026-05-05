@@ -36,4 +36,25 @@ namespace MySimpleTestFramework
         public int TimeoutMilliseconds { get; }
         public TestTimeoutAttribute(int ms) => TimeoutMilliseconds = ms;
     }
+
+    [AttributeUsage(AttributeTargets.Method)]
+    public class MemberDataAttribute : Attribute
+    {
+        public string MethodName { get; }
+        public MemberDataAttribute(string methodName) => MethodName = methodName;
+    }
+
+    [AttributeUsage(AttributeTargets.Method | AttributeTargets.Class)]
+    public class CategoryAttribute : Attribute
+    {
+        public string Name { get; }
+        public CategoryAttribute(string name) => Name = name;
+    }
+
+    [AttributeUsage(AttributeTargets.Method)]
+    public class PriorityAttribute : Attribute
+    {
+        public int Level { get; }
+        public PriorityAttribute(int level) => Level = level;
+    }
 }
